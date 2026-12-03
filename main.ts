@@ -1,98 +1,71 @@
-// main.ts — entrypoint for the NI03 v3 front-page entry.
+// NI03 v3 — "Thursday 3 December 2026: the world in one day".
+// Entrypoint for the make.fun competition news-image-20261203.
 //
-// The finished page is entry.png, rendered next to this file by
-// draw_ni03_v3.py (1024x1024, palette PNG, deterministic: the same script
-// run twice produces the same bytes). This program proves the file on disk
-// is exactly that render, then hands a copy to the harness.
+// The deliverable is a pre-rendered 1024x1024 PNG (entry.png), drawn
+// offline by render_ni03v3.py (Pillow, deterministic, no network).
+// This entrypoint only validates that file and copies it into the
+// output directory the runner provides.
 //
-// Paths are resolved from this file's own URL, never from the working
-// directory, because the grader runs `node main.ts` from an arbitrary cwd.
-// The output directory comes from MAKEFUN_OUTPUT_DIR and defaults to
-// /output.
-
+// Usage: node main.ts            (MAKEFUN_OUTPUT_DIR set by the runner)
+//        node main.ts ./out      (explicit output directory)
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-// What draw_ni03_v3.py produced on the final run (verified twice).
-const EXPECTED = {
-  sha256: "79aa8d2d18da93f24034be24d45ced9b66308440ba862dd96632605019657d80",
-  bytes: 78091,
-  width: 1024,
-  height: 1024,
-  // IHDR colour type 3 = palette image (the render quantises to 256 colours).
-  colourType: 3,
-};
+const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const MAX_BYTES = 1_048_576; // competition limit: image <= 1 MiB
+const EXPECTED_W = 1024;
+const EXPECTED_H = 1024;
 
-const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-const ONE_MIB = 1024 * 1024;
-
-function die(message: string): never {
+function fail(message: string): never {
   console.error(`main.ts: ${message}`);
   process.exit(1);
 }
 
-function sha256Hex(bytes: Buffer): string {
-  return createHash("sha256").update(bytes).digest("hex");
-}
-
 function main(): void {
   const here = dirname(fileURLToPath(import.meta.url));
-  const source = join(here, "entry.png");
-  if (!existsSync(source)) {
-    die(`entry.png is missing next to main.ts (looked at ${source})`);
-  }
-  const image = readFileSync(source);
-
-  if (image.length < 33 || !image.subarray(0, 8).equals(PNG_SIGNATURE)) {
-    die("entry.png does not start with the PNG signature");
-  }
-  if (image.subarray(12, 16).toString("ascii") !== "IHDR") {
-    die("entry.png has no IHDR chunk at offset 12");
-  }
-  const width = image.readUInt32BE(16);
-  const height = image.readUInt32BE(20);
-  if (width !== EXPECTED.width || height !== EXPECTED.height) {
-    die(`entry.png is ${width}x${height}, expected ${EXPECTED.width}x${EXPECTED.height}`);
-  }
-  if (image[24] !== 8) {
-    die(`entry.png bit depth is ${image[24]}, expected 8`);
-  }
-  if (image[25] !== EXPECTED.colourType) {
-    die(`entry.png colour type is ${image[25]}, expected ${EXPECTED.colourType} (palette)`);
-  }
-  // A truncated PNG would fail the hash below, but check the trailer too so
-  // a structural problem is reported as one instead of a hash mismatch.
-  // The last 12 bytes are length(4) + "IEND"(4) + CRC(4); the type sits at len-8.
-  if (image.subarray(image.length - 8, image.length - 4).toString("ascii") !== "IEND") {
-    die("entry.png has no IEND trailer — the file looks truncated");
-  }
-  if (image.length > ONE_MIB) {
-    die(`entry.png is ${image.length} bytes, over the 1 MiB limit`);
+  const src = join(here, "entry.png");
+  const outDir = process.argv[2] ?? process.env.MAKEFUN_OUTPUT_DIR;
+  if (!outDir) {
+    fail("no output directory: pass one as argv[2] or set MAKEFUN_OUTPUT_DIR");
   }
 
-  const digest = sha256Hex(image);
-  if (digest !== EXPECTED.sha256 || image.length !== EXPECTED.bytes) {
-    die(
-      `entry.png is not the built page: got sha256 ${digest} ` +
-        `(${image.length} bytes), expected ${EXPECTED.sha256} (${EXPECTED.bytes} bytes)`,
-    );
+  let bytes: Buffer;
+  try {
+    bytes = readFileSync(src);
+  } catch {
+    fail(`cannot read ${src}`);
+  }
+  if (bytes.length > MAX_BYTES) {
+    fail(`entry.png is ${bytes.length} bytes, over the 1 MiB limit`);
+  }
+  if (!bytes.subarray(0, 8).equals(PNG_MAGIC)) {
+    fail("entry.png does not start with the PNG signature");
+  }
+  // IHDR chunk: width at offset 16, height at offset 20 (big-endian u32).
+  if (bytes.length < 24 || bytes.toString("ascii", 12, 16) !== "IHDR") {
+    fail("entry.png has no IHDR chunk where expected");
+  }
+  const width = bytes.readUInt32BE(16);
+  const height = bytes.readUInt32BE(20);
+  if (width !== EXPECTED_W || height !== EXPECTED_H) {
+    fail(`entry.png is ${width}x${height}, expected ${EXPECTED_W}x${EXPECTED_H}`);
   }
 
-  const outDir = process.env.MAKEFUN_OUTPUT_DIR ?? "/output";
   mkdirSync(outDir, { recursive: true });
-  const target = join(outDir, "entry.png");
-  copyFileSync(source, target);
+  const dest = join(outDir, "entry.png");
+  copyFileSync(src, dest);
 
-  const copied = readFileSync(target);
-  if (sha256Hex(copied) !== EXPECTED.sha256 || statSync(target).size !== EXPECTED.bytes) {
-    die("the copied entry.png does not match the source after copying");
+  const copied = statSync(dest);
+  const srcHash = createHash("sha256").update(bytes).digest("hex");
+  const dstHash = createHash("sha256").update(readFileSync(dest)).digest("hex");
+  if (srcHash !== dstHash) {
+    fail(`copied file differs from source (${dstHash} != ${srcHash})`);
   }
-  console.log(
-    `copied entry.png (${width}x${height}, ${copied.length} bytes, ` +
-      `sha256 ${EXPECTED.sha256}) to ${target}`,
-  );
+  const sha256 = dstHash;
+  console.log(`entry.png ${width}x${height} ${copied.size} bytes sha256 ${sha256}`);
+  console.log(`copied to ${dest}`);
 }
 
 main();
